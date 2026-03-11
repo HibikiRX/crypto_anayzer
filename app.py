@@ -4,132 +4,120 @@ import os
 from textblob import TextBlob
 from datetime import datetime
 
-# ---- CONFIGURATION ----
-
 NEWS_API_KEY = "f77cef25c62e44d99975b624c6a34ccc"
-ANOMALY_THRESHOLD = 0.03
-REFRESH_RATE = 30
+REFRESH_RATE = 60
 
-price_history = []
+price_history_sol = []
+price_history_btc = []
+price_history_eth = []
+sentiment_history = []
 
-# ---- COULEURS TERMINAL ----
+last_sentiment = 0.0
+last_sentiment_update = 0
 
-RESET  = "\033[0m"
-PURPLE = "\033[95m"
-GREEN  = "\033[92m"
-RED    = "\033[91m"
-YELLOW = "\033[93m"
-BOLD   = "\033[1m"
-CYAN   = "\033[96m"
+def get_prices():
+    def fetch(symbol):
+        r = requests.get("https://api.binance.com/api/v3/ticker/24hr?symbol=" + symbol)
+        d = r.json()
+        return round(float(d["lastPrice"]), 2), round(float(d["priceChangePercent"]), 2)
 
+    sol = fetch("SOLUSDT")
+    btc = fetch("BTCUSDT")
+    eth = fetch("ETHUSDT")
+    return sol, btc, eth
 
-# ---- FONCTIONS ----
-
-def get_solana_price():
-    """Récupère le prix actuel de Solana en USD via CoinCap"""
-    url = "https://api.coincap.io/v2/assets/solana"
-    response = requests.get(url)
-    data = response.json()
-    price = round(float(data["data"]["priceUsd"]), 2)
-    change = round(float(data["data"]["changePercent24Hr"]), 2)
-    return price, change
-
-
-def get_news_sentiment():
-    """Analyse le sentiment des 20 derniers articles sur Solana via NewsAPI"""
-    url = "https://newsapi.org/v2/everything"
-    params = {
-        "q": "Solana crypto",
+def get_sentiment():
+    r = requests.get("https://newsapi.org/v2/everything", params={
+        "q": "Solana OR Bitcoin OR Ethereum crypto",
         "language": "en",
         "sortBy": "publishedAt",
         "pageSize": 20,
         "apiKey": NEWS_API_KEY
-    }
-    response = requests.get(url, params=params)
-    data = response.json()
-
-    articles = data.get("articles", [])
+    })
+    articles = r.json().get("articles", [])
     scores = []
-    for article in articles:
-        title = article.get("title", "")
-        if title:
-            analysis = TextBlob(title)
-            scores.append(analysis.sentiment.polarity)
-
+    for a in articles:
+        t = a.get("title", "") + " " + a.get("description", "")
+        if t.strip():
+            scores.append(TextBlob(t).sentiment.polarity)
     if not scores:
-        return 0
+        return 0.0
     return round(sum(scores) / len(scores), 3)
 
-
-def detect_anomaly(current_price):
-    """Détecte si la variation de prix dépasse 3%"""
-    if len(price_history) < 2:
+def anomaly(price, history):
+    if len(history) < 2:
         return False
-    previous_price = price_history[-2]["price"]
-    variation = abs(current_price - previous_price) / previous_price
-    return variation >= ANOMALY_THRESHOLD
+    return abs(price - history[-2]) / history[-2] > 0.03
+
+def show(sol, btc, eth, sentiment, age):
+    os.system("cls")
+
+    def fmt_change(c):
+        return ("+" if c >= 0 else "") + str(c) + "%"
+
+    def fmt_sentiment(s):
+        if s > 0.1:
+            return "positif (" + str(s) + ")"
+        elif s < -0.1:
+            return "negatif (" + str(s) + ")"
+        return "neutre (" + str(s) + ")"
+
+    print("CRYPTO DASHBOARD")
+    print("-" * 45)
+    print("")
+    print("  SOLANA")
+    print("    prix      : $" + str(sol[0]))
+    print("    variation : " + fmt_change(sol[1]))
+    print("    anomalie  : " + ("oui" if anomaly(sol[0], price_history_sol) else "non"))
+    print("")
+    print("  BITCOIN")
+    print("    prix      : $" + str(btc[0]))
+    print("    variation : " + fmt_change(btc[1]))
+    print("    anomalie  : " + ("oui" if anomaly(btc[0], price_history_btc) else "non"))
+    print("")
+    print("  ETHEREUM")
+    print("    prix      : $" + str(eth[0]))
+    print("    variation : " + fmt_change(eth[1]))
+    print("    anomalie  : " + ("oui" if anomaly(eth[0], price_history_eth) else "non"))
+    print("")
+    print("-" * 45)
+    print("sentiment : " + fmt_sentiment(sentiment) + " (il y a " + str(round(age/60, 1)) + " min)")
+    print("update    : " + datetime.now().strftime("%d/%m/%Y %H:%M:%S"))
+
+    if len(sentiment_history) > 1:
+        print("\nhistorique sentiment :")
+        for i, s in enumerate(sentiment_history):
+            print("  " + str(i+1) + " - " + str(s))
 
 
-def sentiment_label(score):
-    """Convertit le score en label lisible"""
-    if score > 0.1:
-        return f"{GREEN}Bullish 🟢{RESET}"
-    elif score < -0.1:
-        return f"{RED}Bearish 🔴{RESET}"
-    else:
-        return f"{YELLOW}Neutral 🟡{RESET}"
-
-
-def display_dashboard(price, change, sentiment, anomaly, max_alert):
-    """Affiche le dashboard dans le terminal"""
-    os.system("cls" if os.name == "nt" else "clear")
-
-    change_color = GREEN if change >= 0 else RED
-    change_symbol = "▲" if change >= 0 else "▼"
-
-    alert_line = ""
-    if max_alert:
-        alert_line = f"\n{RED}{BOLD}  🚨 MAX ALERT : Prix en chute + Sentiment négatif !{RESET}\n"
-    elif anomaly:
-        alert_line = f"\n{YELLOW}{BOLD}  ⚠️  ANOMALIE DÉTECTÉE : Variation de prix > 3%{RESET}\n"
-
-    print(f"""
-{PURPLE}{BOLD}  🟣 SOLANA LIVE DASHBOARD{RESET}
-  {CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{RESET}
-
-  {BOLD}💰 Prix actuel    :{RESET}  ${price} USD
-  {BOLD}📊 Variation 24h  :{RESET}  {change_color}{change_symbol} {abs(change)}%{RESET}
-  {BOLD}🧠 Sentiment news :{RESET}  {sentiment} → {sentiment_label(sentiment)}
-  {BOLD}⚠️  Anomalie        :{RESET}  {"OUI" if anomaly else "NON"}
-{alert_line}
-  {CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━{RESET}
-  Dernière mise à jour : {datetime.now().strftime("%H:%M:%S")}
-  Prochaine update dans {REFRESH_RATE} secondes...
-    """)
-
-
-# ---- BOUCLE PRINCIPALE ----
-
-print(f"{PURPLE}{BOLD}  Démarrage du dashboard Solana...{RESET}")
+print("demarrage...")
 
 while True:
     try:
-        price, change = get_solana_price()
+        now = time.time()
+        sol, btc, eth = get_prices()
 
-        price_history.append({
-            "price": price,
-            "time": datetime.now().strftime("%H:%M:%S")
-        })
-        if len(price_history) > 20:
-            price_history.pop(0)
+        price_history_sol.append(sol[0])
+        price_history_btc.append(btc[0])
+        price_history_eth.append(eth[0])
 
-        sentiment = get_news_sentiment()
-        anomaly = detect_anomaly(price)
-        max_alert = anomaly and sentiment < -0.1
+        if len(price_history_sol) > 20:
+            price_history_sol.pop(0)
+        if len(price_history_btc) > 20:
+            price_history_btc.pop(0)
+        if len(price_history_eth) > 20:
+            price_history_eth.pop(0)
 
-        display_dashboard(price, change, sentiment, anomaly, max_alert)
+        if now - last_sentiment_update > 600:
+            last_sentiment = get_sentiment()
+            last_sentiment_update = now
+            sentiment_history.append(last_sentiment)
+            if len(sentiment_history) > 5:
+                sentiment_history.pop(0)
+
+        show(sol, btc, eth, last_sentiment, now - last_sentiment_update)
 
     except Exception as e:
-        print(f"{RED}Erreur : {e}{RESET}")
+        print("erreur : " + str(e))
 
     time.sleep(REFRESH_RATE)
